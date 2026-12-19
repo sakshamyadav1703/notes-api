@@ -1,58 +1,95 @@
 import { Request, Response } from "express";
+import { pool } from "../db";
+import { asyncHandler } from "../middleware/asyncHandler";
 
-interface Note {
-  id: number;
-  title: string;
-  content: string;
-  createdAt: string;
-}
-
-let notes: Note[] = [];
-let nextId = 1;
-
-export const getNotes = (_req: Request, res: Response) => {
-  res.json(notes);
+// "5" -> 5, "abc" -> null
+const parseId = (value: string): number | null => {
+  const id = Number(value);
+  return Number.isInteger(id) && id > 0 ? id : null;
 };
 
-export const getNote = (req: Request, res: Response) => {
-  const note = notes.find((n) => n.id === Number(req.params.id));
-  if (!note) {
+// GET /api/notes
+export const getNotes = asyncHandler(async (_req: Request, res: Response) => {
+  const result = await pool.query("SELECT * FROM notes ORDER BY id DESC");
+  res.json(result.rows);
+});
+
+// GET /api/notes/:id
+export const getNote = asyncHandler(async (req: Request, res: Response) => {
+  const id = parseId(req.params.id as string);
+  if (id === null) {
+    res.status(400).json({ error: "Invalid id" });
+    return;
+  }
+  const result = await pool.query("SELECT * FROM notes WHERE id = $1", [id]);
+  if (result.rows.length === 0) {
     res.status(404).json({ error: "Note not found" });
     return;
   }
-  res.json(note);
-};
+  res.json(result.rows[0]);
+});
 
-export const createNote = (req: Request, res: Response) => {
-  const { title, content } = req.body;
-  const note: Note = {
-    id: nextId++,
-    title,
-    content,
-    createdAt: new Date().toISOString(),
-  };
-  notes.push(note);
-  res.status(201).json(note);
-};
+// POST /api/notes
+export const createNote = asyncHandler(async (req: Request, res: Response) => {
+  const { title, content } = req.body ?? {};
+  if (typeof title !== "string" || title.trim() === "" || title.length > 200) {
+    res.status(400).json({ error: "title is required (max 200 characters)" });
+    return;
+  }
+  if (content !== undefined && typeof content !== "string") {
+    res.status(400).json({ error: "content must be a string" });
+    return;
+  }
+  const result = await pool.query(
+    "INSERT INTO notes (title, content) VALUES ($1, $2) RETURNING *",
+    [title.trim(), content ?? ""]
+  );
+  res.status(201).json(result.rows[0]);
+});
 
-export const updateNote = (req: Request, res: Response) => {
-  const note = notes.find((n) => n.id === Number(req.params.id));
-  if (!note) {
+// PUT /api/notes/:id
+export const updateNote = asyncHandler(async (req: Request, res: Response) => {
+  const id = parseId(req.params.id as string);
+  if (id === null) {
+    res.status(400).json({ error: "Invalid id" });
+    return;
+  }
+  const { title, content } = req.body ?? {};
+  if (title !== undefined && (typeof title !== "string" || title.trim() === "" || title.length > 200)) {
+    res.status(400).json({ error: "title must be a non-empty string (max 200 characters)" });
+    return;
+  }
+  if (content !== undefined && typeof content !== "string") {
+    res.status(400).json({ error: "content must be a string" });
+    return;
+  }
+  const result = await pool.query(
+    `UPDATE notes
+     SET title = COALESCE($1, title),
+         content = COALESCE($2, content),
+         updated_at = now()
+     WHERE id = $3
+     RETURNING *`,
+    [title?.trim() ?? null, content ?? null, id]
+  );
+  if (result.rows.length === 0) {
     res.status(404).json({ error: "Note not found" });
     return;
   }
-  const { title, content } = req.body;
-  note.title = title ?? note.title;
-  note.content = content ?? note.content;
-  res.json(note);
-};
+  res.json(result.rows[0]);
+});
 
-export const deleteNote = (req: Request, res: Response) => {
-  const before = notes.length;
-  notes = notes.filter((n) => n.id !== Number(req.params.id));
-  if (notes.length === before) {
+// DELETE /api/notes/:id
+export const deleteNote = asyncHandler(async (req: Request, res: Response) => {
+  const id = parseId(req.params.id as string);
+  if (id === null) {
+    res.status(400).json({ error: "Invalid id" });
+    return;
+  }
+  const result = await pool.query("DELETE FROM notes WHERE id = $1 RETURNING id", [id]);
+  if (result.rows.length === 0) {
     res.status(404).json({ error: "Note not found" });
     return;
   }
   res.status(204).send();
-};
+});
